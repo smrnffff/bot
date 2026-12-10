@@ -5,10 +5,11 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from html import unescape
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from telegram import ReplyKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
@@ -42,48 +43,51 @@ def user_limit(user_id, new_limit=None):
             return row[0] if row else 3
 
 
-def find_patents(query, limit, api_key):
+def find_patents(query, limit):
     number = re.sub(r"[\s-]", "", query).upper()
     by_number = re.fullmatch(r"[A-Z]{2}\d{4,}[A-Z]\d{0,2}", number)
-    params = {
-        "engine": "google_patents",
-        "api_key": api_key,
-        "q": number if by_number else query,
-    }
+    search = urlencode({"q": number if by_number else query, "type": "PATENT"})
+    url = "https://patents.google.com/xhr/query?" + urlencode({"url": search, "exp": ""})
+    request = Request(url, headers={"Accept": "application/json"})
 
     try:
-        with urlopen("https://serpapi.com/search.json?" + urlencode(params), timeout=15) as response:
+        with urlopen(request, timeout=15) as response:
             data = json.load(response)
-        if data.get("error"):
-            if data.get("search_information", {}).get("total_results") == 0:
-                return []
-            raise RuntimeError("Сервис патентов не смог выполнить запрос.")
-        results = data.get("organic_results", [])
-        if not isinstance(results, list):
+        results = data["results"]
+        clusters = results.get("cluster", [])
+        if not isinstance(clusters, list):
             raise ValueError("Некорректный список результатов")
-        results = [item for item in results if isinstance(item, dict) and item.get("patent_id")]
-        if by_number:
-            results = [item for item in results if item.get("publication_number") == number]
-        return results[:limit]
+        patents = []
+        seen = set()
+        for cluster in clusters:
+            for item in cluster.get("result", []):
+                patent = item.get("patent", {})
+                publication = patent.get("publication_number", "")
+                if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]+", publication):
+                    continue
+                if publication in seen or (by_number and publication != number):
+                    continue
+                seen.add(publication)
+                patents.append(patent)
+                if len(patents) == limit:
+                    return patents
+        return patents
     except HTTPError as error:
-        messages = {
-            401: "Проверь ключ SerpApi.",
-            403: "Сервис отклонил доступ. Проверь ключ SerpApi.",
-            429: "Лимит запросов SerpApi исчерпан. Попробуй позже.",
-        }
-        raise RuntimeError(messages.get(error.code, "Ошибка сервиса патентов.")) from None
+        if error.code == 429:
+            raise RuntimeError("Google Patents ограничил число запросов. Попробуй позже.") from None
+        raise RuntimeError("Ошибка сервиса Google Patents.") from None
     except (URLError, TimeoutError, OSError):
-        raise RuntimeError("Сервис патентов недоступен. Попробуй позже.") from None
-    except (ValueError, AttributeError, TypeError):
-        raise RuntimeError("Сервис вернул данные в неожиданном формате.") from None
+        raise RuntimeError("Google Patents недоступен. Попробуй позже.") from None
+    except (ValueError, AttributeError, TypeError, KeyError):
+        raise RuntimeError("Google Patents вернул данные в неожиданном формате.") from None
 
 
 def patent_card(item):
-    title = str(item.get("title") or "Без названия")[:250]
+    title = unescape(re.sub(r"</?b>", "", item.get("title") or "Без названия"))[:250]
     number = item.get("publication_number") or "—"
     date = item.get("publication_date") or "—"
     inventor = str(item.get("inventor") or "—")[:160]
-    link = item.get("patent_link") or ""
+    link = f"https://patents.google.com/patent/{number}/en"
     return f"{title}\nНомер — {number}\nДата — {date}\nАвтор — {inventor}\n{link}"
 
 
@@ -111,7 +115,7 @@ async def send_search(update, context, query):
         return
     limit = user_limit(update.effective_user.id)
     try:
-        patents = await asyncio.to_thread(find_patents, query, limit, context.bot_data["api_key"])
+        patents = await asyncio.to_thread(find_patents, query, limit)
         cards = [patent_card(patent) for patent in patents]
     except RuntimeError as error:
         await update.message.reply_text(str(error))
@@ -149,12 +153,10 @@ async def handle_error(update, context):
 
 def main():
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    api_key = os.getenv("SERPAPI_KEY", "").strip()
-    if not token or not api_key:
-        raise SystemExit("Задай TELEGRAM_BOT_TOKEN и SERPAPI_KEY перед запуском.")
+    if not token:
+        raise SystemExit("Задай TELEGRAM_BOT_TOKEN перед запуском.")
 
     app = Application.builder().token(token).build()
-    app.bot_data["api_key"] = api_key
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("settings", settings))
     app.add_handler(CommandHandler("limit", set_limit))

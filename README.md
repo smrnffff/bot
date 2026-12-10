@@ -1,16 +1,15 @@
 # Лабораторная работа № 4. Патенты
 
-Telegram-бот ищет патентные публикации через [SerpApi](https://serpapi.com/google-patents-api) по словам или номеру публикации. Число результатов для каждого пользователя хранится в SQLite.
+Telegram-бот ищет патентные публикации через [Google Patents](https://patents.google.com/) по словам или номеру публикации. Число результатов для каждого пользователя хранится в SQLite. Поиск использует JSON-интерфейс сайта без ключа. Этот интерфейс используется самим сайтом и может измениться.
 
 ## Запуск в PowerShell
 
-Нужен Python 3.11 или новее, токен бота от [@BotFather](https://t.me/BotFather) и ключ из личного кабинета [SerpApi](https://serpapi.com/manage-api-key).
+Нужен Python 3.11 или новее, токен бота от [@BotFather](https://t.me/BotFather).
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 $env:TELEGRAM_BOT_TOKEN = 'токен от BotFather'
-$env:SERPAPI_KEY = 'ключ SerpApi'
 .\.venv\Scripts\python.exe bot.py
 ```
 
